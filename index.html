@@ -110,6 +110,10 @@
   .swap-hint.on{display:block}
   .progress{margin-top:10px;font-size:.7rem;color:var(--blue);text-align:center;font-weight:600;display:none}
   .progress.on{display:block}
+  .yy-progress{display:flex;align-items:center;gap:10px;margin-top:10px}
+  .yy-progress-bar{flex:1;height:10px;background:var(--row-bg);border:1px solid var(--border-soft);border-radius:20px;overflow:hidden}
+  .yy-progress-fill{height:100%;width:0%;background:linear-gradient(90deg,#2563eb,#7c3aed);border-radius:20px;transition:width .15s ease}
+  .yy-progress-text{font-size:.68rem;font-weight:700;color:var(--blue);min-width:38px;text-align:right}
   .hint{font-size:.65rem;color:var(--text-muted);margin-top:6px;line-height:1.4}
 
   .zipname-box{
@@ -344,6 +348,7 @@
       <label id="yyQualityRow" style="display:none;"><svg class="ic"><use href="#ic-image"/></svg> 图片质量: <input type="range" id="yyImgQuality" value="90" min="30" max="100" style="width:90px;vertical-align:middle;"> <span id="yyImgQualityVal">90%</span></label>
     </div>
     <button class="btn btn-purple" id="mergeExportBtn"><svg class="ic"><use href="#ic-package"/></svg> 合并打包下载 ZIP</button>
+    <div class="yy-progress" id="yyProgressWrap" style="display:none;"><div class="yy-progress-bar"><div class="yy-progress-fill" id="yyProgressFill"></div></div><span class="yy-progress-text" id="yyProgressText">0%</span></div>
   </div>
 </div>
 
@@ -460,6 +465,24 @@
   const logEl = document.getElementById('log');
   const swapHint = document.getElementById('swapHint');
   const progressEl = document.getElementById('progress');
+
+  /* 通用进度条：合并卡内的 yyProgressWrap，三个打包流程共用 */
+  function yySetProgress(pct, label){
+    const wrap = document.getElementById('yyProgressWrap');
+    const fill = document.getElementById('yyProgressFill');
+    const text = document.getElementById('yyProgressText');
+    if(!wrap || !fill || !text) return;
+    wrap.style.display = 'flex';
+    const p = Math.max(0, Math.min(100, Math.round(pct)));
+    fill.style.width = p + '%';
+    text.textContent = (label ? label + ' ' : '') + p + '%';
+  }
+  function yyHideProgress(){
+    const wrap = document.getElementById('yyProgressWrap');
+    if(wrap) wrap.style.display = 'none';
+    const fill = document.getElementById('yyProgressFill');
+    if(fill) fill.style.width = '0%';
+  }
   const transferDarkInput = document.getElementById('transferDarkInput');
   const transferDarkStatus = document.getElementById('transferDarkStatus');
   const darkThumbsEl = document.getElementById('darkThumbs');
@@ -1375,7 +1398,6 @@
     progressEl.classList.remove('on');
     isProcessing = false;
     updateButtons();
-    ensureSearchBg();
   }
 
   async function handleZip(file){
@@ -1449,7 +1471,6 @@
     renderAll();
     updateStatus();
     updateButtons();
-    ensureSearchBg();
   }
 
   function updateStatus(){
@@ -1493,63 +1514,6 @@
     transferSenderInput.value = '';
     senderThumbsEl.innerHTML = '';
     zipNameInput.value = '昀昀盒子';
-  }
-
-  /* 默认透明图：input_search_bg / input_search_bg_Dark（1200×110） */
-  const DEFAULT_TRANSPARENT_FILES = [
-    { name: 'input_search_bg.png', w: 1200, h: 110 },
-    { name: 'input_search_bg_Dark.png', w: 1200, h: 110 }
-  ];
-  function makeTransparentPng(w, h){
-    return new Promise((resolve, reject)=>{
-      const c = document.createElement('canvas');
-      c.width = w; c.height = h;
-      const ctx = c.getContext('2d');
-      ctx.clearRect(0, 0, w, h);
-      c.toBlob(b=>{ b ? resolve(b) : reject(new Error('生成透明图失败')); }, 'image/png');
-    });
-  }
-  async function addDefaultTransparentFiles(zip, alertOnGenerate){
-    let added = 0;
-    const entries = [];
-    for(const item of DEFAULT_TRANSPARENT_FILES){
-      const baseName = item.name.replace(/\.png$/i, '');
-      /* 已有同名命名图片（比如上传了同尺寸图）就不再重复生成 */
-      if(images.some(im => im.assignedName === baseName)) continue;
-      if(zip && zip.file(item.name)) continue;
-      const blob = await makeTransparentPng(item.w, item.h);
-      if(zip) zip.file(item.name, await blob.arrayBuffer());
-      const f = new File([blob], item.name, { type: 'image/png' });
-      entries.push({
-        file: f,
-        assignedName: baseName,
-        assignedExt: '.png',
-        isGenerated: true,
-        trimmed: false,
-        kept: true,
-        originalWidth: item.w,
-        originalHeight: item.h
-      });
-      added++;
-    }
-    if(added > 0){
-      await addImageFiles(entries);
-      buildDisplayGroups();
-      renderAll();
-      updateStatus();
-      updateButtons();
-      log('✅ 已生成搜索框：input_search_bg / input_search_bg_Dark（1200×110 透明图）');
-      if(alertOnGenerate) showToast('✅ 已生成搜索框');
-    }
-    return added;
-  }
-  /* 导入图片后马上补上默认搜索框透明图（生成时弹窗提示） */
-  async function ensureSearchBg(){
-    try{
-      await addDefaultTransparentFiles(null, true);
-    }catch(e){
-      log('生成搜索框透明图失败: ' + e.message, true);
-    }
   }
 
   /* 顶部小提示条：渐入渐出，自动消失，不用手动关闭 */
@@ -1609,7 +1573,9 @@
     const zip = new JSZip();
     let count = 0;
 
-    for(const img of images){
+    yySetProgress(0);
+    for(let i = 0; i < images.length; i++){
+      const img = images[i];
       const ext = normalizeExt(img.assignedExt);
       let finalName = img.assignedName + ext;
       let c = 1;
@@ -1622,15 +1588,15 @@
         buf = await maybeCompressPng(buf, finalName);
         zip.file(finalName, buf);
         count++;
+        yySetProgress(85 * (i + 1) / images.length);
         log(`  ✓ ${img.name} → ${finalName}`);
       }catch(e){ log(`读取失败: ${img.name}`,true); }
     }
 
-    if(count === 0){ log('没有图片加入压缩包',true); isProcessing=false; updateButtons(); return; }
+    if(count === 0){ log('没有图片加入压缩包',true); isProcessing=false; updateButtons(); yyHideProgress(); return; }
 
     try{
-      await addDefaultTransparentFiles(zip, true);
-      const blob = await zip.generateAsync({type:'blob'});
+      const blob = await zip.generateAsync({type:'blob'}, m => yySetProgress(85 + (m.percent || 0) * 0.15));
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1639,7 +1605,9 @@
       setTimeout(()=>URL.revokeObjectURL(url),4000);
       log(`✅ 打包完成，共 ${count} 张，文件名 ${zipBase}.zip，大小 ${fmtZipSize(blob.size)}，已开始下载`);
       if(blob.size > 10485760) showToast(`⚠️ 压缩包 ${fmtZipSize(blob.size)}，已超过 10MB，PNG 压缩已尽力`);
-    }catch(e){ log(`打包失败: ${e.message}`,true); }
+      yySetProgress(100);
+      setTimeout(yyHideProgress, 800);
+    }catch(e){ log(`打包失败: ${e.message}`,true); yyHideProgress(); }
 
     isProcessing = false;
     updateButtons();
@@ -1684,7 +1652,6 @@
       renderAll();
       updateStatus();
       updateButtons();
-      ensureSearchBg();
     }catch(e){
       log(`对方夜间处理失败: ${e.message}`, true);
       transferDarkStatus.textContent = '❌ 处理失败';
@@ -1736,7 +1703,6 @@
       renderAll();
       updateStatus();
       updateButtons();
-      ensureSearchBg();
     }catch(e){
       log(`我方夜间处理失败: ${e.message}`, true);
       transferSenderStatus.textContent = '❌ 处理失败';
@@ -1957,6 +1923,7 @@
     let totalFiles = 0;
 
     diyProgress.textContent = '预处理图片中…';
+    yySetProgress(0);
     const prepared = [];
     for(let i = 0; i < diyImages.length; i++){
       const img = diyImages[i];
@@ -1977,6 +1944,7 @@
         }catch(e){ buf2x = buf3x; }
       }
       prepared.push({ img, buf2x, buf3x });
+      yySetProgress(60 * (i + 1) / diyImages.length);
       await new Promise(r=>setTimeout(r,0));
     }
 
@@ -1999,6 +1967,7 @@
 
       if(i % 200 === 0){
         diyProgress.textContent = `已分配 ${i+1} / ${totalAll} 个文件…`;
+        yySetProgress(60 + 30 * (i + 1) / totalAll);
         await new Promise(r=>setTimeout(r,0));
       }
     }
@@ -2007,7 +1976,7 @@
     diyLog(`清单 ${DIY_NAME_LIST.length} 行，共 ${diyImages.length} 张图片轮流分配，共 ${totalAll} 个文件，开始打包…`);
 
     try{
-      const blob = await zip.generateAsync({ type:'blob', compression:'STORE' });
+      const blob = await zip.generateAsync({ type:'blob', compression:'STORE' }, m => yySetProgress(90 + (m.percent || 0) * 0.1));
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -2016,7 +1985,9 @@
       setTimeout(()=>URL.revokeObjectURL(url), 5000);
       diyLog(`✅ 打包完成！共 ${totalFiles} 个文件，大小 ${fmtZipSize(blob.size)}`);
       if(blob.size > 10485760) showToast(`⚠️ 压缩包 ${fmtZipSize(blob.size)}，已超过 10MB，PNG 压缩已尽力`);
-    }catch(e){ diyLog(`打包失败: ${e.message}`); }
+      yySetProgress(100);
+      setTimeout(yyHideProgress, 800);
+    }catch(e){ diyLog(`打包失败: ${e.message}`); yyHideProgress(); }
 
     diyProgress.classList.remove('on');
     diyProcessBtn.disabled = false;
@@ -2064,13 +2035,13 @@
     const btn = document.getElementById('mergeExportBtn');
     btn.disabled = true;
     const oldText = btn.textContent;
+    yySetProgress(0);
     
     const zip = new JSZip();
     let totalCount = 0;
 
     try {
-      let finalDiyList = globalArchive.diy; 
-      let searchBgGenerated = 0;
+      let finalDiyList = globalArchive.diy;
       
       if (hasDiyRaw) {
         btn.textContent = '正在后台生成 2348 个 Assets 文件...';
@@ -2097,6 +2068,7 @@
             } catch(e) { buf2x = buf3x; }
           }
           prepared.push({ buf2x, buf3x });
+          yySetProgress(55 * (i + 1) / diyImages.length);
           await new Promise(r=>setTimeout(r,0));
         }
 
@@ -2113,7 +2085,8 @@
 
       if (finalDiyList.length > 0) {
         btn.textContent = `正在将 Assets 文件写入压缩包...`;
-        for(const item of finalDiyList){
+        for(let i = 0; i < finalDiyList.length; i++){
+          const item = finalDiyList[i];
           let buf = await item.blob.arrayBuffer();
           // ★ 直接用 item.name 作为文件名，因为 item.name 已经包含了后缀
           let finalName = 'Assets/' + item.name;
@@ -2129,12 +2102,14 @@
           buf = await maybeCompressPng(buf, finalName);
           zip.file(finalName, buf);
           totalCount++;
+          yySetProgress(55 + 30 * (i + 1) / finalDiyList.length);
         }
       }
 
       if (hasBox) {
         btn.textContent = `正在将盒子图片写入根目录...`;
-        for(const item of globalArchive.box){
+        for(let i = 0; i < globalArchive.box.length; i++){
+          const item = globalArchive.box[i];
           let buf = await item.blob.arrayBuffer();
           let finalName = item.name + item.ext;
           let c = 1;
@@ -2145,27 +2120,30 @@
           buf = await maybeCompressPng(buf, finalName);
           zip.file(finalName, buf);
           totalCount++;
+          yySetProgress(85 + 10 * (i + 1) / globalArchive.box.length);
         }
-        searchBgGenerated = await addDefaultTransparentFiles(zip);
       }
 
       btn.textContent = '正在压缩并下载...';
       let zipBase = (zipNameInput.value || '').trim() || '合并打包';
       zipBase = zipBase.replace(/[\\/:*?"<>|]/g, '_');
 
-      const blob = await zip.generateAsync({type:'blob'});
+      const blob = await zip.generateAsync({type:'blob'}, m => yySetProgress(95 + (m.percent || 0) * 0.05));
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = `${zipBase}.zip`;
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(()=>URL.revokeObjectURL(url), 4000);
-      
-      alert(`✅ 合并打包成功！\n根目录：${globalArchive.box.length} 张\nAssets目录：${finalDiyList.length} 张\n压缩包大小：${fmtZipSize(blob.size)}` + (searchBgGenerated > 0 ? '\n✅ 已生成搜索框' : ''));
+
+      alert(`✅ 合并打包成功！\n根目录：${globalArchive.box.length} 张\nAssets目录：${finalDiyList.length} 张\n压缩包大小：${fmtZipSize(blob.size)}`);
       if(blob.size > 10485760) showToast(`⚠️ 压缩包 ${fmtZipSize(blob.size)}，已超过 10MB，PNG 压缩已尽力`);
-      
+      yySetProgress(100);
+      setTimeout(yyHideProgress, 800);
+
     } catch(e) {
       alert('合并打包失败: ' + e.message);
+      yyHideProgress();
     }
 
     btn.textContent = oldText;
