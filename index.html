@@ -1287,6 +1287,11 @@
     if(im.previewUrl) URL.revokeObjectURL(im.previewUrl);
     images.splice(idx, 1);
     if(selectedId === id){ selectedId = null; swapHint.classList.remove('on'); }
+    /* 手动删掉的搜索框图记下来，之后不再自动生成 */
+    if(im.assignedName === 'input_search_bg' || im.assignedName === 'input_search_bg_Dark'){
+      userDeletedSearchBg.add(im.assignedName);
+      log(`🗑️ 已删除搜索框图 ${im.assignedName}，本次使用期间不会再自动生成`);
+    }
     autoNameAll();
     buildDisplayGroups();
     renderAll();
@@ -1398,6 +1403,7 @@
     progressEl.classList.remove('on');
     isProcessing = false;
     updateButtons();
+    ensureSearchBg();
   }
 
   async function handleZip(file){
@@ -1471,6 +1477,7 @@
     renderAll();
     updateStatus();
     updateButtons();
+    ensureSearchBg();
   }
 
   function updateStatus(){
@@ -1514,6 +1521,67 @@
     transferSenderInput.value = '';
     senderThumbsEl.innerHTML = '';
     zipNameInput.value = '昀昀盒子';
+  }
+
+  /* 默认透明图：input_search_bg / input_search_bg_Dark（1200×110） */
+  const DEFAULT_TRANSPARENT_FILES = [
+    { name: 'input_search_bg.png', w: 1200, h: 110 },
+    { name: 'input_search_bg_Dark.png', w: 1200, h: 110 }
+  ];
+  /* 用户手动删过的搜索框图，本次使用期间不再自动生成 */
+  const userDeletedSearchBg = new Set();
+  function makeTransparentPng(w, h){
+    return new Promise((resolve, reject)=>{
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, w, h);
+      c.toBlob(b=>{ b ? resolve(b) : reject(new Error('生成透明图失败')); }, 'image/png');
+    });
+  }
+  async function addDefaultTransparentFiles(zip, alertOnGenerate){
+    let added = 0;
+    const entries = [];
+    for(const item of DEFAULT_TRANSPARENT_FILES){
+      const baseName = item.name.replace(/\.png$/i, '');
+      /* 用户手动删过的不生成 */
+      if(userDeletedSearchBg.has(baseName)) continue;
+      /* 已有同名命名图片（比如上传了同尺寸图）就不再重复生成 */
+      if(images.some(im => im.assignedName === baseName)) continue;
+      if(zip && zip.file(item.name)) continue;
+      const blob = await makeTransparentPng(item.w, item.h);
+      if(zip) zip.file(item.name, await blob.arrayBuffer());
+      const f = new File([blob], item.name, { type: 'image/png' });
+      entries.push({
+        file: f,
+        assignedName: baseName,
+        assignedExt: '.png',
+        isGenerated: true,
+        trimmed: false,
+        kept: true,
+        originalWidth: item.w,
+        originalHeight: item.h
+      });
+      added++;
+    }
+    if(added > 0){
+      await addImageFiles(entries);
+      buildDisplayGroups();
+      renderAll();
+      updateStatus();
+      updateButtons();
+      log('✅ 已生成搜索框：input_search_bg / input_search_bg_Dark（1200×110 透明图）');
+      if(alertOnGenerate) showToast('✅ 已生成搜索框');
+    }
+    return added;
+  }
+  /* 导入图片后马上补上默认搜索框透明图（生成时弹窗提示） */
+  async function ensureSearchBg(){
+    try{
+      await addDefaultTransparentFiles(null, true);
+    }catch(e){
+      log('生成搜索框透明图失败: ' + e.message, true);
+    }
   }
 
   /* 顶部小提示条：渐入渐出，自动消失，不用手动关闭 */
@@ -1596,6 +1664,7 @@
     if(count === 0){ log('没有图片加入压缩包',true); isProcessing=false; updateButtons(); yyHideProgress(); return; }
 
     try{
+      await addDefaultTransparentFiles(zip, true);
       const blob = await zip.generateAsync({type:'blob'}, m => yySetProgress(85 + (m.percent || 0) * 0.15));
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -1652,6 +1721,7 @@
       renderAll();
       updateStatus();
       updateButtons();
+      ensureSearchBg();
     }catch(e){
       log(`对方夜间处理失败: ${e.message}`, true);
       transferDarkStatus.textContent = '❌ 处理失败';
@@ -1703,6 +1773,7 @@
       renderAll();
       updateStatus();
       updateButtons();
+      ensureSearchBg();
     }catch(e){
       log(`我方夜间处理失败: ${e.message}`, true);
       transferSenderStatus.textContent = '❌ 处理失败';
@@ -2039,6 +2110,7 @@
     
     const zip = new JSZip();
     let totalCount = 0;
+    let searchBgGenerated = 0;
 
     try {
       let finalDiyList = globalArchive.diy;
@@ -2124,6 +2196,8 @@
         }
       }
 
+      searchBgGenerated = await addDefaultTransparentFiles(zip);
+
       btn.textContent = '正在压缩并下载...';
       let zipBase = (zipNameInput.value || '').trim() || '合并打包';
       zipBase = zipBase.replace(/[\\/:*?"<>|]/g, '_');
@@ -2136,7 +2210,7 @@
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(()=>URL.revokeObjectURL(url), 4000);
 
-      alert(`✅ 合并打包成功！\n根目录：${globalArchive.box.length} 张\nAssets目录：${finalDiyList.length} 张\n压缩包大小：${fmtZipSize(blob.size)}`);
+      alert(`✅ 合并打包成功！\n根目录：${globalArchive.box.length} 张\nAssets目录：${finalDiyList.length} 张\n压缩包大小：${fmtZipSize(blob.size)}` + (searchBgGenerated > 0 ? '\n✅ 已生成搜索框' : ''));
       if(blob.size > 10485760) showToast(`⚠️ 压缩包 ${fmtZipSize(blob.size)}，已超过 10MB，PNG 压缩已尽力`);
       yySetProgress(100);
       setTimeout(yyHideProgress, 800);
